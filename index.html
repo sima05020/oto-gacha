@@ -13,7 +13,7 @@ button{font:inherit;font-size:18px;font-weight:700;color:inherit;background:var(
 button:hover:not(:disabled){border-color:var(--dim)}
 button:disabled{opacity:.4;cursor:default}
 :focus-visible{outline:2px solid var(--now);outline-offset:2px}
-main{width:min(1200px,100%,calc((100vh - 190px)*16/9));min-width:min(100%,480px);margin:auto;padding:16px}
+main{width:min(1200px,100%,calc((100vh - 250px)*16/9));min-width:min(100%,480px);margin:auto;padding:16px}
 .stage{position:relative;aspect-ratio:16/9;background:#000;overflow:hidden}
 .stage iframe{position:absolute;inset:0;width:100%;height:100%;border:0}
 .stage iframe.on{z-index:1}
@@ -35,8 +35,10 @@ main{width:min(1200px,100%,calc((100vh - 190px)*16/9));min-width:min(100%,480px)
 .out code{flex-basis:100%;font-size:13px;color:var(--dim);overflow-wrap:anywhere;user-select:all}
 .pick{display:flex;flex-wrap:wrap;gap:8px 20px;margin-top:16px;color:var(--dim)}
 .pick label{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.pick input{font:inherit;color:var(--ink);background:#171a1f;border:1px solid var(--line);border-radius:4px;padding:6px 10px;width:260px;max-width:100%}
-#len{width:100px}
+.pick input,.pick select{font:inherit;color:var(--ink);background:#171a1f;border:1px solid var(--line);border-radius:4px;padding:6px 10px;width:260px;max-width:100%}
+.pick select{width:auto}
+.pick #len{width:100px}
+.pick #at{width:170px}
 @media(max-width:600px){.cover{padding:8px;gap:0}.cover b{font-size:28px}.cover span{font-size:13px}.out{margin-top:4px;gap:4px 8px}.out a,.out button{font-size:13px;padding:4px 10px}.out code{font-size:11px}}
 </style>
 </head>
@@ -53,6 +55,8 @@ main{width:min(1200px,100%,calc((100vh - 190px)*16/9));min-width:min(100%,480px)
   <span id="count" role="status">リストを読み込み中</span>
 </div>
 <div class="pick">
+  <label>投稿年<select id="y1" aria-label="投稿年（から）"><option value="">指定なし</option></select>〜<select id="y2" aria-label="投稿年（まで）"><option value="">指定なし</option></select></label>
+  <label>表示する時刻<input id="at" placeholder="空欄ならランダム" title="1:23 または秒数（83）" autocomplete="off"></label>
   <label>動画を指定（sm番号かURL）<input id="vid" type="search" placeholder="空欄なら全体から抽選" autocomplete="off" spellcheck="false"></label>
   <label id="lenbox" hidden>動画の長さ<input id="len" placeholder="3:25" autocomplete="off"></label>
 </div>
@@ -78,14 +82,34 @@ async function readList(){
     const r=await fetch('videos.json',{cache:LOCAL?'no-store':'default'});
     if(!r.ok)throw 0;
     m=await r.json();
-    items=m.items;pool=items.filter(x=>!deleted.has(x[0]));
-    status=`${items.length.toLocaleString()}本から抽選`+(m.done<m.total?`（収集中 ${Math.floor(m.done/m.total*100)}%）`:`（${m.date}時点）`);
+    items=m.items;years();filter();
+    status=(m.done<m.total?`（収集中 ${Math.floor(m.done/m.total*100)}%）`:`（${m.date}時点）`);
   }catch{
-    if(!pool.length)status=LOCAL?'リストの最初の分を収集中です。少し待ってください':'リスト（videos.json）を読み込めませんでした';
+    if(!items.length)status=LOCAL?'リストの最初の分を収集中です。少し待ってください':'リスト（videos.json）を読み込めませんでした';
   }
   ui();
-  if(LOCAL&&(!m||m.done<m.total))setTimeout(readList,pool.length?20000:2000);
+  if(LOCAL&&(!m||m.done<m.total))setTimeout(readList,items.length?20000:2000);
 }
+function years(){        // 投稿年の選択肢をリストにある年に合わせる
+  const all=[...new Set(items.map(x=>x[3]).filter(Boolean))].sort((a,b)=>a-b);
+  for(const k of['y1','y2']){
+    const s=$(k),v=s.value;
+    s.replaceChildren(new Option('指定なし',''),...all.map(y=>new Option(y+'年',y)));s.value=all.includes(+v)?v:'';
+  }
+}
+function filter(){       // 前後を逆に選んでも同じ範囲として扱う
+  let a=+$('y1').value||0,b=+$('y2').value||Infinity;if(a>b)[a,b]=[b,a];
+  pool=items.filter(x=>!deleted.has(x[0])&&(a===0&&b===Infinity||x[3]>=a&&x[3]<=b));
+}
+function fixed(){        // null: 指定なし / NaN: 読み取れない / 秒数
+  const v=$('at').value.normalize('NFKC').replace(/\s/g,'');
+  if(!v)return null;
+  const m=v.match(/^(?:(?:(\d+):)?(\d+):)?(\d+)$/)||v.match(/^(?:(\d+)時間)?(?:(\d+)分)?(?:(\d+)秒?)?$/);
+  return m?(m[1]||0)*3600+(m[2]||0)*60+ +(m[3]||0):NaN;
+}
+// 指定時刻が動画より後ろなら、映像が残っている一番後ろの秒にする
+const pickTime=len=>{const f=fixed();return f===null?rnd(len):Math.max(0,Math.min(f,len-1))};
+const setting=()=>JSON.stringify([picked(),picked()?0:[$('y1').value,$('y2').value],fixed()]);
 const lens={};           // 一覧にない動画の長さ
 function picked(){       // null: 指定なし / '': 読み取れない / 'sm9'
   const v=$('vid').value.normalize('NFKC').trim().toLowerCase();
@@ -95,9 +119,10 @@ function picked(){       // null: 指定なし / '': 読み取れない / 'sm9'
 }
 function ui(){
   const id=picked();
-  $('draw').disabled=busy||(id===null?!pool.length:!id);
-  $('play').disabled=busy||!now;$('vid').disabled=$('len').disabled=busy;
-  $('count').textContent=id===null?status:id?`${id} の中から抽選`:'sm番号を読み取れません';
+  const bad=Number.isNaN(fixed());
+  $('draw').disabled=busy||bad||(id===null?!pool.length:!id);
+  $('play').disabled=busy||!now;for(const k of['vid','len','y1','y2','at'])$(k).disabled=busy;
+  $('count').textContent=bad?'表示する時刻は 1:23 か秒数で入れてください':id===null?(items.length?(pool.length?`${pool.length.toLocaleString()}本から抽選`:'この投稿年の動画はありません'):'')+status:id?`${id} の中から抽選`:'sm番号を読み取れません';
 }
 
 /* プレイヤー */
@@ -159,11 +184,12 @@ function roll(c,text){
 }
 $('draw').onclick=async()=>{
   const id=picked();
-  if(busy||id===''||(id===null&&!pool.length))return;
+  if(busy||id===''||Number.isNaN(fixed())||(id===null&&!pool.length))return;
+  clearTimeout(redo);
   busy=true;now=null;$('info').replaceChildren();drop(cur);cur=null;ui();
   try{
     let x=next;next=null;
-    if(x&&x.id!==id){x.dead=true;drop(x.job);x=null}
+    if(x&&x.key!==setting()){kill(x);x=null}
     x=x||start(id);x.live=true;
     const early=x.done;
     if(!early&&x.c)roll(x.c,'抽選中');
@@ -173,15 +199,26 @@ $('draw').onclick=async()=>{
     if(r&&(id===null||r.ok))next=start(id);
   }finally{busy=false;ui()}
 };
+let redo;
+function kill(x){x.dead=true;drop(x.job)}
+function changed(){      // 設定が変わったら、裏で準備した1本を新しい設定で作り直す
+  filter();ui();clearTimeout(redo);
+  if(!next||next.key===setting())return;
+  redo=setTimeout(()=>{
+    const id=picked();
+    if(busy||!next||next.key===setting()||$('draw').disabled||(id&&!lens[id]&&!items.some(x=>x[0]===id)))return;
+    kill(next);next=start(id);
+  },600);
+}
 // 1本選んで準備する。liveでない間は画面に何も出さない
 function start(id){
-  const x={id,c:null,job:null,live:false,done:false,dead:false};
+  const x={id,key:setting(),c:null,job:null,live:false,done:false,dead:false};
   x.p=Promise.resolve().then(()=>id?drawFrom(x):drawAny(x)).finally(()=>x.done=true);
   return x;
 }
 async function drawAny(x){
   for(let i=0;i<MAX_TRY&&pool.length&&!x.dead;i++){
-    const v=pool[rnd(pool.length)],c=x.c={id:v[0],len:v[1],t:rnd(v[1]),views:v[2],year:v[3]};
+    const v=pool[rnd(pool.length)],c=x.c={id:v[0],len:v[1],t:pickTime(v[1]),views:v[2],year:v[3]};
     if(x.live)roll(c,i?'削除済みの動画だったので引き直しています':'抽選中');
     const r=await load(c,x);
     if(r.code!==DELETED)return r;
@@ -209,7 +246,7 @@ async function drawFrom(x){
       }
     }
   }
-  c.t=rnd(c.len);x.c=c;
+  c.t=pickTime(c.len);x.c=c;
   if(x.live)roll(c,'抽選中');
   return load(c,x);
 }
@@ -226,14 +263,15 @@ $('copy').onclick=async()=>{
   $('copy').textContent=ok?'コピーしました':'コピーできませんでした';setTimeout(()=>$('copy').textContent='URLをコピー',1500);
 };
 $('vid').oninput=()=>{$('lenbox').hidden=true;$('len').value='';ui()};
-for(const k of['vid','len'])$(k).onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing)$('draw').click()};
+$('at').oninput=$('y1').onchange=$('y2').onchange=changed;
+for(const k of['vid','len','at'])$(k).onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing)$('draw').click()};
 $('play').onclick=()=>{send(cur,'seek',{time:now.t*1000});send(cur,'mute',{mute:false});send(cur,'play')};
 function info(c){
   const t=document.createElement('strong'),a=document.createElement('a'),s=document.createElement('small');
   t.textContent=fmt(c.t);
   a.textContent=c.title||c.id;a.target='_blank';a.rel='noopener';
   a.href=link(c);
-  s.textContent=[c.year&&`${c.year}年投稿`,c.views!=null&&`${(+c.views).toLocaleString()}再生`,`全${fmt(c.len)}`].filter(Boolean).join('・');
+  s.textContent=[c.year&&`${c.year}年投稿`,c.views!=null&&`${(+c.views).toLocaleString()}再生`,`全${fmt(c.len)}`,fixed()>c.t&&'指定時刻より短い動画'].filter(Boolean).join('・');
   $('info').replaceChildren(t,a,s);
 }
 ui();readList();
