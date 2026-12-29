@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>音MADガチャ</title>
+<style>
+:root{--bg:#1f2329;--panel:#2a2f37;--line:#3d444f;--ink:#eceff3;--dim:#a3adba;--now:#ffd34d}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.6 "BIZ UDPGothic","Hiragino Sans","Yu Gothic UI",Meiryo,sans-serif}
+button{font:inherit;font-size:18px;font-weight:700;color:inherit;background:var(--panel);border:1px solid var(--line);border-radius:4px;padding:12px 28px;cursor:pointer}
+button:hover:not(:disabled){border-color:var(--dim)}
+button:disabled{opacity:.4;cursor:default}
+:focus-visible{outline:2px solid var(--now);outline-offset:2px}
+main{width:min(1200px,100%,calc((100vh - 190px)*16/9));min-width:min(100%,480px);margin:auto;padding:16px}
+.stage{position:relative;aspect-ratio:16/9;background:#000;overflow:hidden}
+.stage iframe{position:absolute;inset:0;width:100%;height:100%;border:0}
+.cover{position:absolute;inset:0;background:#111418;display:grid;place-content:center;text-align:center;padding:16px;gap:4px}
+.cover b{font-size:clamp(34px,8vw,84px);line-height:1.15;font-variant-numeric:tabular-nums}
+.cover span{color:var(--dim)}
+.ruler{position:relative;height:20px;background:repeating-linear-gradient(90deg,var(--line) 0 1px,transparent 1px 5%) 0 100%/100% 8px no-repeat,var(--panel)}
+.ruler i{position:absolute;top:0;bottom:0;width:2px;background:var(--now);left:0}
+.info{display:flex;gap:4px 18px;align-items:baseline;flex-wrap:wrap;min-height:52px;padding:8px 0}
+.info strong{font-size:22px;font-variant-numeric:tabular-nums;color:var(--now)}
+.info a{color:var(--ink);overflow-wrap:anywhere}
+.info small,#count{color:var(--dim);font-size:13px}
+.acts{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+#draw{background:var(--now);border-color:var(--now);color:#1b1b1b;padding-inline:44px}
+#count{margin-left:auto}
+.out{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;margin-top:8px}
+.out a,.out button{font-size:15px;font-weight:700;padding:8px 16px;border:1px solid var(--line);border-radius:4px;background:var(--panel);color:var(--ink);text-decoration:none}
+.out a{background:var(--now);border-color:var(--now);color:#1b1b1b}
+.out code{flex-basis:100%;font-size:13px;color:var(--dim);overflow-wrap:anywhere;user-select:all}
+.pick{display:flex;flex-wrap:wrap;gap:8px 20px;margin-top:16px;color:var(--dim)}
+.pick label{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.pick input{font:inherit;color:var(--ink);background:#171a1f;border:1px solid var(--line);border-radius:4px;padding:6px 10px;width:260px;max-width:100%}
+#len{width:100px}
+@media(max-width:600px){.cover{padding:8px;gap:0}.cover b{font-size:28px}.cover span{font-size:13px}.out{margin-top:4px;gap:4px 8px}.out a,.out button{font-size:13px;padding:4px 10px}.out code{font-size:11px}}
+</style>
+</head>
+<body><main>
+<div class="stage" id="stage">
+  <div class="cover" id="cover"><b id="big">音MADガチャ</b><span id="msg">「引く」を押すと、ランダムな動画のランダムな瞬間が出ます</span>
+    <div class="out" id="out" hidden><a id="open" target="_blank" rel="noopener">ニコニコ動画で開く</a><button id="copy">URLをコピー</button><code id="url"></code></div></div>
+</div>
+<div class="ruler" aria-hidden="true"><i id="needle"></i></div>
+<div class="info" id="info"></div>
+<div class="acts">
+  <button id="draw" disabled>引く</button>
+  <button id="play" disabled>ここから再生</button>
+  <span id="count" role="status">リストを読み込み中</span>
+</div>
+<div class="pick">
+  <label>動画を指定（sm番号かURL）<input id="vid" type="search" placeholder="空欄なら全体から抽選" autocomplete="off" spellcheck="false"></label>
+  <label id="lenbox" hidden>動画の長さ<input id="len" placeholder="3:25" autocomplete="off"></label>
+</div>
+</main>
+<script>
+'use strict';
+const $=id=>document.getElementById(id), EMBED='https://embed.nicovideo.jp';
+const HIDE_MS=4000;      // 一時停止直後にプレイヤーが出す動画名の帯が消えるまで隠しておく時間
+const MAX_TRY=12;        // 削除済みの動画が続いたときに引き直す上限
+const DELETED='possibly_deleted_video';
+const LOCAL=['localhost','127.0.0.1'].includes(location.hostname);
+const rnd=n=>{const a=new Uint32Array(1),lim=Math.floor(2**32/n)*n;do crypto.getRandomValues(a);while(a[0]>=lim);return a[0]%n};
+const fmt=s=>`${Math.floor(s/60)}分${String(s%60).padStart(2,'0')}秒`;
+let deleted;try{deleted=new Set(JSON.parse(localStorage.getItem('otomad.deleted'))||[])}catch{deleted=new Set()}
+let items=[],status='',pool=[],now=null,busy=false,job=null,serial=0,spin;
+
+/* リスト: [動画ID, 秒数, 再生数, 投稿年] の配列 */
+async function readList(){
+  let m;
+  try{
+    const r=await fetch('videos.json',{cache:LOCAL?'no-store':'default'});
+    if(!r.ok)throw 0;
+    m=await r.json();
+    items=m.items;pool=items.filter(x=>!deleted.has(x[0]));
+    status=`${items.length.toLocaleString()}本から抽選`+(m.done<m.total?`（収集中 ${Math.floor(m.done/m.total*100)}%）`:`（${m.date}時点）`);
+  }catch{
+    if(!pool.length)status=LOCAL?'リストの最初の分を収集中です。少し待ってください':'リスト（videos.json）を読み込めませんでした';
+  }
+  ui();
+  if(LOCAL&&(!m||m.done<m.total))setTimeout(readList,pool.length?20000:2000);
+}
+const lens={};           // 一覧にない動画の長さ
+function picked(){       // null: 指定なし / '': 読み取れない / 'sm9'
+  const v=$('vid').value.normalize('NFKC').trim().toLowerCase();
+  if(!v)return null;
+  if(/^\d+$/.test(v))return 'sm'+v;
+  return (v.match(/(?:^|[^a-z])((?:sm|nm|so)\d+)/)||[])[1]||'';
+}
+function ui(){
+  const id=picked();
+  $('draw').disabled=busy||(id===null?!pool.length:!id);
+  $('play').disabled=busy||!now;$('vid').disabled=$('len').disabled=busy;
+  $('count').textContent=id===null?status:id?`${id} の中から抽選`:'sm番号を読み取れません';
+}
+
+/* プレイヤー */
+function send(eventName,data){
+  if(job&&job.frame.contentWindow)job.frame.contentWindow.postMessage({eventName,data,sourceConnectorType:1,playerId:job.key},EMBED);
+}
+// c.tがなければ、再生せずに長さだけ調べる
+function show(c){
+  document.querySelectorAll('#stage iframe').forEach(f=>f.remove());
+  return new Promise(res=>{
+    const frame=document.createElement('iframe'),key='g'+(++serial);
+    let timer;
+    const me=job={frame,key,c,step:'load',end(r){if(me.step==='end')return;me.step='end';clearTimeout(timer);res(r)}};
+    me.arm=ms=>{clearTimeout(timer);timer=setTimeout(()=>me.end({code:'timeout'}),ms)};
+    frame.allow='autoplay; fullscreen';frame.title='ニコニコ動画プレイヤー';
+    frame.src=`${EMBED}/watch/${encodeURIComponent(c.id)}?jsapi=1&playerId=${key}`+(c.t==null?'':`&from=${c.t}`);
+    me.arm(10000);
+    $('stage').prepend(frame);
+  });
+}
+addEventListener('message',e=>{
+  if(e.origin!==EMBED||!job||e.source!==job.frame.contentWindow||!e.data)return;
+  const {eventName,data={}}=e.data,me=job;
+  if(eventName==='error')return me.end({code:data.code||'error'});
+  if(eventName==='loadComplete'&&me.step==='load'){
+    const v=data.videoInfo||{};
+    me.c.title=v.title||me.c.id;if(v.viewCount!=null)me.c.views=v.viewCount;
+    if(me.c.t==null)return me.end({len:Math.floor(v.lengthInSeconds)||0});
+    me.step='wait';me.arm(10000);
+    send('mute',{mute:true});send('commentVisibilityChange',{commentVisibility:false});send('play');
+  }else if(eventName==='playerMetadataChange'&&me.step==='wait'&&data.currentTime>me.c.t*1000){
+    me.step='stop';send('pause');
+    setTimeout(()=>{if(me.step!=='stop')return;send('seek',{time:me.c.t*1000});
+      setTimeout(()=>me.end({ok:true}),HIDE_MS)},150);
+  }
+});
+
+/* ガチャ */
+function message(big,text,c){
+  clearInterval(spin);$('cover').hidden=false;$('big').textContent=big;$('msg').textContent=text;
+  $('out').hidden=!c;if(c)$('open').href=$('url').textContent=link(c);
+}
+const link=c=>`https://www.nicovideo.jp/watch/${encodeURIComponent(c.id)}?from=${c.t}`;
+function roll(c,text){
+  message('',text);
+  const end=Date.now()+900,still=matchMedia('(prefers-reduced-motion:reduce)').matches;
+  const tick=()=>{
+    const stop=still||Date.now()>end,t=stop?c.t:rnd(c.len);
+    $('big').textContent=fmt(t);$('needle').style.left=t/c.len*100+'%';
+    if(stop)clearInterval(spin);
+  };
+  spin=setInterval(tick,50);tick();
+}
+$('draw').onclick=async()=>{
+  const id=picked();
+  if(busy||id===''||(id===null&&!pool.length))return;
+  busy=true;now=null;$('info').replaceChildren();ui();
+  try{await (id?drawFrom(id):drawAny())}finally{busy=false;ui()}
+};
+async function drawAny(){
+  for(let i=0;i<MAX_TRY&&pool.length;i++){
+    const v=pool[rnd(pool.length)],c={id:v[0],len:v[1],t:rnd(v[1]),views:v[2],year:v[3]};
+    roll(c,i?'削除済みの動画だったので引き直しています':'抽選中');
+    const r=await show(c);
+    if(r.code!==DELETED)return result(c,r);
+    pool=pool.filter(x=>x[0]!==c.id);deleted.add(c.id);
+    try{localStorage.setItem('otomad.deleted',JSON.stringify([...deleted]))}catch{}
+  }
+  message('出せませんでした','削除済みの動画が続きました。もう一度引いてください');
+}
+async function drawFrom(id){
+  const v=items.find(x=>x[0]===id),c={id,views:v&&v[2],year:v&&v[3]};
+  c.len=v?v[1]:lens[id];
+  if(!c.len){
+    message(id,'動画の長さを調べています');
+    const r=await show({id});
+    if(r.len)c.len=lens[id]=r.len;
+    else{
+      const m=$('len').value.normalize('NFKC').trim().match(/^(?:(\d+):)?(\d+):(\d{1,2})$/);
+      c.len=m?(m[1]||0)*3600+m[2]*60+ +m[3]:0;
+      if(!c.len){
+        $('lenbox').hidden=false;
+        return message(id,r.code===DELETED?'動画が見つかりません。番号を確認してください。見られる動画なら、下の欄に長さを入れて引くとURLを出せます':'この画面では再生できない動画で、長さも調べられませんでした。下の欄に動画の長さを入れて引くと、URLを出せます');
+      }
+    }
+  }
+  c.t=rnd(c.len);roll(c,'抽選中');
+  result(c,await show(c));
+}
+function result(c,r){
+  if(r.ok){now=c;$('cover').hidden=true}
+  else{
+    document.querySelectorAll('#stage iframe').forEach(f=>f.remove());
+    $('needle').style.left=c.t/c.len*100+'%';
+    message(fmt(c.t),'この画面では再生できない動画です。URLから開いてください',c);
+  }
+  info(c);
+}
+$('copy').onclick=async()=>{
+  let ok=true;try{await navigator.clipboard.writeText($('url').textContent)}catch{ok=false}
+  $('copy').textContent=ok?'コピーしました':'コピーできませんでした';setTimeout(()=>$('copy').textContent='URLをコピー',1500);
+};
+$('vid').oninput=()=>{$('lenbox').hidden=true;$('len').value='';ui()};
+for(const k of['vid','len'])$(k).onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing)$('draw').click()};
+$('play').onclick=()=>{send('seek',{time:now.t*1000});send('mute',{mute:false});send('play')};
+function info(c){
+  const t=document.createElement('strong'),a=document.createElement('a'),s=document.createElement('small');
+  t.textContent=fmt(c.t);
+  a.textContent=c.title||c.id;a.target='_blank';a.rel='noopener';
+  a.href=link(c);
+  s.textContent=[c.year&&`${c.year}年投稿`,c.views!=null&&`${(+c.views).toLocaleString()}再生`,`全${fmt(c.len)}`].filter(Boolean).join('・');
+  $('info').replaceChildren(t,a,s);
+}
+ui();readList();
+</script></body></html>
