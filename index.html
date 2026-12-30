@@ -13,7 +13,7 @@ button{font:inherit;font-size:18px;font-weight:700;color:inherit;background:var(
 button:hover:not(:disabled){border-color:var(--dim)}
 button:disabled{opacity:.4;cursor:default}
 :focus-visible{outline:2px solid var(--now);outline-offset:2px}
-main{width:min(1200px,100%,calc((100vh - 250px)*16/9));min-width:min(100%,480px);margin:auto;padding:16px}
+main{width:min(1200px,100%,calc((100vh - 290px)*16/9));min-width:min(100%,480px);margin:auto;padding:16px}
 .stage{position:relative;aspect-ratio:16/9;background:#000;overflow:hidden}
 .stage iframe{position:absolute;inset:0;width:100%;height:100%;border:0}
 .stage iframe.on{z-index:1}
@@ -39,6 +39,14 @@ main{width:min(1200px,100%,calc((100vh - 250px)*16/9));min-width:min(100%,480px)
 .pick select{width:auto}
 .pick #len{width:100px}
 .pick #at{width:170px}
+.pick #vmin{width:110px}
+.ml{margin-top:12px;color:var(--dim)}
+.ml summary{cursor:pointer}
+.ml ol{margin:8px 0;padding-left:1.6em}
+.ml button,.ml .mark{display:inline-block;font-size:14px;font-weight:700;padding:6px 14px;border:1px solid var(--line);border-radius:4px;background:var(--panel);color:var(--ink);text-decoration:none}
+.ml .mark{border-color:var(--now);cursor:grab}
+#mlon{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center}
+#mlon b{color:var(--ink);overflow-wrap:anywhere}
 @media(max-width:600px){.cover{padding:8px;gap:0}.cover b{font-size:28px}.cover span{font-size:13px}.out{margin-top:4px;gap:4px 8px}.out a,.out button{font-size:13px;padding:4px 10px}.out code{font-size:11px}}
 </style>
 </head>
@@ -56,9 +64,21 @@ main{width:min(1200px,100%,calc((100vh - 250px)*16/9));min-width:min(100%,480px)
 </div>
 <div class="pick">
   <label>投稿年<select id="y1" aria-label="投稿年（から）"><option value="">指定なし</option></select>〜<select id="y2" aria-label="投稿年（まで）"><option value="">指定なし</option></select></label>
+  <label>再生数<input id="vmin" inputmode="numeric" placeholder="下限なし" title="10000 や 1万 のように入力" autocomplete="off">以上</label>
   <label>表示する時刻<input id="at" placeholder="空欄ならランダム" title="1:23 または秒数（83）" autocomplete="off"></label>
   <label>動画を指定（sm番号かURL）<input id="vid" type="search" placeholder="空欄なら全体から抽選" autocomplete="off" spellcheck="false"></label>
   <label id="lenbox" hidden>動画の長さ<input id="len" placeholder="3:25" autocomplete="off"></label>
+</div>
+<div class="ml">
+  <div id="mlon" hidden><span>マイリスト「<b id="mlname"></b>」から抽選中</span><button id="mlcopy">このガチャのURLをコピー</button><button id="mloff">全体からの抽選に戻す</button></div>
+  <details id="mlhow"><summary>マイリストから抽選する</summary>
+    <ol>
+      <li>次のボタンをブックマークバーにドラッグして登録します（最初の1回だけ）： <a class="mark" id="mark">マイリストをガチャへ</a></li>
+      <li>ニコニコ動画で、使いたい公開マイリストのページを開きます。</li>
+      <li>登録したブックマークを押すと、そのマイリストのガチャが新しいタブで開きます。</li>
+    </ol>
+    <p>ドラッグできないとき（スマホなど）は、適当なページをブックマークしてから、そのURLをこのコードに書き換えます： <button id="markcopy">コードをコピー</button></p>
+  </details>
 </div>
 </main>
 <script>
@@ -75,8 +95,55 @@ let items=[],status='',pool=[],now=null,busy=false,serial=0,spin;
 let cur=null,next=null;  // cur: 見せているプレイヤー / next: 裏で準備している次の1本
 const jobs=new Set();
 
+/* マイリスト */
+// ブックマークに登録されるコード。ニコニコのページの中で動くので、外の変数や行コメントは使わない
+async function mark(base){
+  const id=(location.href.match(/mylist\/(\d+)/)||[])[1];
+  if(!/(^|\.)nicovideo\.jp$/.test(location.hostname)||!id){alert('ニコニコ動画のマイリストのページを開いてから押してください');return;}
+  const w=window.open('about:blank','_blank');
+  try{
+    const out=[];let name='',more=true;
+    for(let p=1;more&&p<=50;p++){
+      const r=await fetch('https://nvapi.nicovideo.jp/v2/mylists/'+id+'?pageSize=100&page='+p,{headers:{'X-Frontend-Id':'6'},credentials:'omit'});
+      if(!r.ok)throw new Error(r.status===403||r.status===404?'公開されているマイリストか確認してください':'エラー '+r.status);
+      const m=(await r.json()).data.mylist;
+      name=m.name;more=m.hasNext;
+      for(const i of m.items){
+        const v=i.video,k=v&&/^(sm|nm|so)(\d+)$/.exec(v.id);
+        if(i.status!=='public'||!k||!(v.duration>0))continue;
+        out.push([k[1]+(+k[2]).toString(36),v.duration.toString(36),v.count.view.toString(36),(+v.registeredAt.slice(0,4)).toString(36)].join('-'));
+      }
+    }
+    if(!out.length)throw new Error('抽選できる動画がありません');
+    const d=new Date(),day=[d.getFullYear(),d.getMonth()+1,d.getDate()].map(n=>String(n).padStart(2,'0')).join('-');
+    const url=base+'#name='+encodeURIComponent(name)+'&date='+day+'&list='+out.join('_');
+    if(w){w.opener=null;w.location.href=url;}else location.href=url;
+  }catch(e){
+    if(w)w.close();
+    alert('マイリストを読み込めませんでした。'+e.message);
+  }
+}
+// ブックマークから渡されたURLの # 以降を読む
+function fromHash(){
+  const h=new URLSearchParams(location.hash.slice(1)),seen=new Set(),list=[];
+  if(!h.get('list'))return null;
+  for(const x of h.get('list').split('_')){
+    const m=x.match(/^(sm|nm|so)([0-9a-z]{1,8})-([0-9a-z]{1,5})-([0-9a-z]{1,8})-([0-9a-z]{1,4})$/);
+    if(!m)continue;
+    const [n,len,views,year]=m.slice(2).map(v=>parseInt(v,36)),id=m[1]+n;
+    if(len>0&&!seen.has(id)){seen.add(id);list.push([id,len,views,year])}
+  }
+  return {name:h.get('name')||'名前なし',date:/^\d{4}-\d\d-\d\d$/.test(h.get('date'))?h.get('date'):'',list};
+}
+const mylist=fromHash();
+
 /* リスト: [動画ID, 秒数, 再生数, 投稿年] の配列 */
 async function readList(){
+  if(mylist){
+    items=mylist.list;years();filter();
+    status=items.length?(mylist.date&&`（${mylist.date}時点）`):'マイリストを読み取れませんでした。URLが途中で切れていないか確認してください';
+    return ui();
+  }
   let m;
   try{
     const r=await fetch('videos.json',{cache:LOCAL?'no-store':'default'});
@@ -97,9 +164,16 @@ function years(){        // 投稿年の選択肢をリストにある年に合�
     s.replaceChildren(new Option('指定なし',''),...all.map(y=>new Option(y+'年',y)));s.value=all.includes(+v)?v:'';
   }
 }
+function minViews(){     // 0: 下限なし / NaN: 読み取れない
+  const v=$('vmin').value.normalize('NFKC').replace(/[\s,、]|回|再生|以上/g,'');
+  if(!v)return 0;
+  const m=v.match(/^(\d+(?:\.\d+)?)(千|万)?$/);
+  return m?Math.round(m[1]*({千:1e3,万:1e4}[m[2]]||1)):NaN;
+}
 function filter(){       // 前後を逆に選んでも同じ範囲として扱う
+  const n=minViews()||0;
   let a=+$('y1').value||0,b=+$('y2').value||Infinity;if(a>b)[a,b]=[b,a];
-  pool=items.filter(x=>!deleted.has(x[0])&&(a===0&&b===Infinity||x[3]>=a&&x[3]<=b));
+  pool=items.filter(x=>!deleted.has(x[0])&&x[2]>=n&&(a===0&&b===Infinity||x[3]>=a&&x[3]<=b));
 }
 function fixed(){        // null: 指定なし / NaN: 読み取れない / 秒数
   const v=$('at').value.normalize('NFKC').replace(/\s/g,'');
@@ -109,7 +183,7 @@ function fixed(){        // null: 指定なし / NaN: 読み取れない / 秒�
 }
 // 指定時刻が動画より後ろなら、映像が残っている一番後ろの秒にする
 const pickTime=len=>{const f=fixed();return f===null?rnd(len):Math.max(0,Math.min(f,len-1))};
-const setting=()=>JSON.stringify([picked(),picked()?0:[$('y1').value,$('y2').value],fixed()]);
+const setting=()=>JSON.stringify([picked(),picked()?0:[$('y1').value,$('y2').value,minViews()],fixed()]);
 const lens={};           // 一覧にない動画の長さ
 function picked(){       // null: 指定なし / '': 読み取れない / 'sm9'
   const v=$('vid').value.normalize('NFKC').trim().toLowerCase();
@@ -119,10 +193,10 @@ function picked(){       // null: 指定なし / '': 読み取れない / 'sm9'
 }
 function ui(){
   const id=picked();
-  const bad=Number.isNaN(fixed());
-  $('draw').disabled=busy||bad||(id===null?!pool.length:!id);
-  $('play').disabled=busy||!now;for(const k of['vid','len','y1','y2','at'])$(k).disabled=busy;
-  $('count').textContent=bad?'表示する時刻は 1:23 か秒数で入れてください':id===null?(items.length?(pool.length?`${pool.length.toLocaleString()}本から抽選`:'この投稿年の動画はありません'):'')+status:id?`${id} の中から抽選`:'sm番号を読み取れません';
+  const bad=Number.isNaN(fixed())?'表示する時刻は 1:23 か秒数で入れてください':id===null&&Number.isNaN(minViews())?'再生数は 10000 か 1万 のように入れてください':'';
+  $('draw').disabled=busy||!!bad||(id===null?!pool.length:!id);
+  $('play').disabled=busy||!now;for(const k of['vid','len','y1','y2','vmin','at'])$(k).disabled=busy;
+  $('count').textContent=bad?bad:id===null?(items.length?(pool.length?`${pool.length.toLocaleString()}本から抽選`:'条件に合う動画はありません'):'')+status:id?`${id} の中から抽選`:'sm番号を読み取れません';
 }
 
 /* プレイヤー */
@@ -184,7 +258,7 @@ function roll(c,text){
 }
 $('draw').onclick=async()=>{
   const id=picked();
-  if(busy||id===''||Number.isNaN(fixed())||(id===null&&!pool.length))return;
+  if(busy||id===''||Number.isNaN(fixed())||(id===null&&(!pool.length||Number.isNaN(minViews()))))return;
   clearTimeout(redo);
   busy=true;now=null;$('info').replaceChildren();drop(cur);cur=null;ui();
   try{
@@ -258,13 +332,27 @@ function result(c,r){
   }
   info(c);
 }
-$('copy').onclick=async()=>{
-  let ok=true;try{await navigator.clipboard.writeText($('url').textContent)}catch{ok=false}
-  $('copy').textContent=ok?'コピーしました':'コピーできませんでした';setTimeout(()=>$('copy').textContent='URLをコピー',1500);
-};
+async function copy(btn,text){
+  let ok=true;
+  try{await navigator.clipboard.writeText(text)}
+  catch{                 // http:// で開いたときは上の方法が使えない
+    const t=document.createElement('textarea');t.value=text;t.style.cssText='position:fixed;opacity:0';
+    document.body.append(t);t.select();ok=document.execCommand('copy');t.remove();
+  }
+  const label=btn.dataset.label||(btn.dataset.label=btn.textContent);
+  btn.textContent=ok?'コピーしました':'コピーできませんでした';setTimeout(()=>btn.textContent=label,1500);
+}
+$('copy').onclick=()=>copy($('copy'),$('url').textContent);
+$('mark').href='javascript:'+encodeURIComponent(`(${mark})(${JSON.stringify(location.origin+location.pathname)})`);
+$('mark').onclick=e=>{e.preventDefault();alert('ここでは押さずに、ブックマークバーへドラッグして登録してください')};
+$('markcopy').onclick=()=>copy($('markcopy'),$('mark').href);
+$('mlcopy').onclick=()=>copy($('mlcopy'),location.href);
+$('mloff').onclick=()=>{location.href=location.pathname};
+if(mylist){$('mlon').hidden=false;$('mlhow').hidden=true;$('mlname').textContent=mylist.name;$('vid').placeholder='空欄ならマイリストから抽選'}
+addEventListener('hashchange',()=>location.reload());
 $('vid').oninput=()=>{$('lenbox').hidden=true;$('len').value='';ui()};
-$('at').oninput=$('y1').onchange=$('y2').onchange=changed;
-for(const k of['vid','len','at'])$(k).onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing)$('draw').click()};
+$('at').oninput=$('vmin').oninput=$('y1').onchange=$('y2').onchange=changed;
+for(const k of['vid','len','at','vmin'])$(k).onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing)$('draw').click()};
 $('play').onclick=()=>{send(cur,'seek',{time:now.t*1000});send(cur,'mute',{mute:false});send(cur,'play')};
 function info(c){
   const t=document.createElement('strong'),a=document.createElement('a'),s=document.createElement('small');
